@@ -1,6 +1,6 @@
 'use client';
 
-import { signIn, getSession } from 'next-auth/react';
+import { signIn, getSession, useSession } from 'next-auth/react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Chrome, ArrowLeft } from 'lucide-react';
@@ -14,6 +14,60 @@ export default function SignInPage() {
   const [error, setError] = useState('');
 
   const from = searchParams.get('from') || '/';
+  const { data: session } = useSession();
+  console.log(session);
+
+const createPayment = async () => {
+  try {
+    // Détecter la devise depuis le navigateur
+    const locale = navigator.language || navigator.languages?.[0] || 'en-US';
+    let detectedCurrency = 'USD';
+    
+    try {
+      const currencyMatch = locale.match(/-([A-Z]{2})/);
+      if (currencyMatch) {
+        const countryToCurrency: Record<string, string> = {
+          'US': 'USD', 'CA': 'CAD', 'MX': 'MXN', 'BR': 'BRL', 'AR': 'ARS',
+          'FR': 'EUR', 'DE': 'EUR', 'IT': 'EUR', 'ES': 'EUR', 'NL': 'EUR',
+          'GB': 'GBP', 'JP': 'JPY', 'CN': 'CNY', 'IN': 'INR', 'KR': 'KRW',
+          'AU': 'AUD', 'NZ': 'NZD', 'SG': 'SGD', 'HK': 'HKD',
+        };
+        const country = currencyMatch[1];
+        detectedCurrency = countryToCurrency[country] || 'USD';
+      }
+    } catch (e) {
+      console.warn('Erreur détection devise:', e);
+    }
+
+    const response = await fetch('/api/payment', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ 
+        amount: 100,
+        currency: detectedCurrency,
+      }),
+    });
+    
+    const data = await response.json();
+    
+    if (!response.ok) {
+      setError(data.error || 'Failed to create payment session');
+      return;
+    }
+    
+    if (!data.session || !data.session.url) {
+      setError('Invalid response from payment server');
+      return;
+    }
+    
+    window.location.href = data.session.url;
+  } catch (error) {
+    console.error('Payment error:', error);
+    setError('Failed to create payment session. Please try again.');
+  }
+};
 
   useEffect(() => {
     // Vérifier si l'utilisateur est déjà connecté
@@ -84,6 +138,9 @@ export default function SignInPage() {
             Veuillez vous connecter pour accéder à cette page
           </p>
         </div>
+        <Button onClick={createPayment}>Create Payment</Button>
+        <Button onClick={() => router.push('/success')}>Success</Button>
+        <Button onClick={() => router.push('/cancel')}>Cancel</Button>
 
         <Card className="border border-gray-200 dark:border-gray-700 shadow-lg">
           <CardHeader className="bg-gray-50 dark:bg-gray-800/50 rounded-t-lg">
