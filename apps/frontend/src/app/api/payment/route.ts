@@ -83,6 +83,158 @@ function getCurrencySymbol(currency: string): string {
   return symbols[currency.toLowerCase()] || currency.toUpperCase();
 }
 
+// Taux de change par rapport à USD (base) - Fallback en cas d'erreur API
+const fallbackExchangeRates: Record<string, number> = {
+  'usd': 1.0,      'eur': 0.92,    'gbp': 0.79,    'jpy': 150.0,   'cny': 7.25,
+  'cad': 1.36,    'aud': 1.52,    'chf': 0.89,    'sek': 10.5,    'nok': 10.8,
+  'dkk': 6.85,    'pln': 4.02,    'czk': 22.5,    'huf': 360.0,   'brl': 5.05,
+  'inr': 83.0,    'krw': 1340.0,  'sgd': 1.35,    'hkd': 7.82,    'twd': 32.0,
+  'thb': 35.5,    'myr': 4.75,    'idr': 15800.0, 'php': 56.0,    'vnd': 24500.0,
+  'zar': 18.5,    'aed': 3.67,    'sar': 3.75,    'ils': 3.65,    'try': 32.0,
+  'mxn': 17.0,    'ars': 850.0,   'clp': 950.0,   'cop': 3900.0,  'pen': 3.75,
+  'ngn': 1400.0,  'kes': 130.0,   'egp': 50.0,    'nzd': 1.64,
+};
+
+// Cache pour les taux de change (mis à jour une fois par jour)
+let cachedRates: Record<string, number> | null = null;
+let cacheTimestamp: number = 0;
+const CACHE_DURATION = 24 * 60 * 60 * 1000; // 24 heures en millisecondes
+
+
+
+// Fonction pour récupérer les taux de change en temps réel depuis l'API
+async function fetchExchangeRates(): Promise<Record<string, number>> {
+  try {
+    // Utiliser exchangerate-api.com (gratuit, pas besoin de clé API pour le plan de base)
+    const apiUrl = `https://api.exchangerate-api.com/v4/latest/USD`;
+    
+    const response = await fetch(apiUrl, {
+      next: { revalidate: 3600 }, // Cache pendant 1 heure côté Next.js
+    });
+
+    if (!response.ok) {
+      console.warn('⚠️  Erreur API taux de change, utilisation des taux de fallback');
+      return fallbackExchangeRates;
+    }
+
+    const data = await response.json();
+    const rates: Record<string, number> = { 'usd': 1.0 };
+
+    // Extraire les devises supportées
+    Object.keys(fallbackExchangeRates).forEach(currency => {
+      const currencyUpper = currency.toUpperCase();
+      if (data.rates && data.rates[currencyUpper]) {
+        rates[currency] = data.rates[currencyUpper];
+      } else {
+        // Si la devise n'est pas disponible, utiliser le fallback
+        rates[currency] = fallbackExchangeRates[currency];
+      }
+    });
+
+    console.log(`✅ Taux de change récupérés depuis l'API pour ${Object.keys(rates).length} devises`);
+    return rates;
+
+  } catch (error) {
+    console.error('❌ Erreur lors de la récupération des taux de change:', error);
+    console.warn('⚠️  Utilisation des taux de fallback');
+    return fallbackExchangeRates;
+  }
+}
+
+// Fonction pour obtenir les taux de change (avec cache)
+async function getExchangeRates(): Promise<Record<string, number>> {
+  const now = Date.now();
+  
+  // Vérifier si le cache est valide
+  if (cachedRates && (now - cacheTimestamp) < CACHE_DURATION) {
+    return cachedRates;
+  }
+
+  // Récupérer les nouveaux taux
+  cachedRates = await fetchExchangeRates();
+  cacheTimestamp = now;
+  
+  return cachedRates;
+}
+
+// Fonction pour convertir un montant depuis USD vers une autre devise
+// Les montants sont en "plus petite unité monétaire" (centimes pour USD, yens pour JPY, etc.)
+async function convertAmount(amountInSmallestUnit: number, fromCurrency: string, toCurrency: string): Promise<number> {
+  // Récupérer les taux de change actuels
+  const exchangeRates = await getExchangeRates();
+  // Normaliser les devises
+  const from = fromCurrency.toLowerCase();
+  const to = toCurrency.toLowerCase();
+
+  // Si même devise, retourner tel quel
+  if (from === to) {
+    return amountInSmallestUnit;
+  }
+
+  // Convertir le montant en unité standard (dollars pour USD, euros pour EUR, etc.)
+  const fromDecimalPlaces = getCurrencyDecimalPlaces(from);
+  const toDecimalPlaces = getCurrencyDecimalPlaces(to);
+  
+  // Montant en unité standard (ex: 2000 cents USD = 20 USD)
+  const amountInStandardUnit = fromDecimalPlaces === 0 
+    ? amountInSmallestUnit 
+    : amountInSmallestUnit / 100;
+
+  // Si on convertit depuis USD
+  if (from === 'usd') {
+    const rate = exchangeRates[to] || 1.0;
+    const convertedAmount = amountInStandardUnit * rate;
+    
+    // Retourner en plus petite unité monétaire de la devise cible
+    return toDecimalPlaces === 0 
+      ? Math.round(convertedAmount)
+      : Math.round(convertedAmount * 100);
+  }
+
+  // Si on convertit vers USD
+  if (to === 'usd') {
+    const rate = exchangeRates[from] || 1.0;
+    const amountInUSD = amountInStandardUnit / rate;
+    return Math.round(amountInUSD * 100); // Retourner en centimes USD
+  }
+
+  // Conversion entre deux devises non-USD
+  // Étape 1: Convertir vers USD
+  const rateFrom = exchangeRates[from] || 1.0;
+  const amountInUSD = amountInStandardUnit / rateFrom;
+  
+  // Étape 2: Convertir depuis USD vers la devise cible
+  const rateTo = exchangeRates[to] || 1.0;
+  const convertedAmount = amountInUSD * rateTo;
+  
+  // Retourner en plus petite unité monétaire de la devise cible
+  return toDecimalPlaces === 0 
+    ? Math.round(convertedAmount)
+    : Math.round(convertedAmount * 100);
+}
+
+// Fonction pour obtenir le nombre de décimales selon la devise
+// Certaines devises n'utilisent pas de centimes (JPY, KRW, etc.)
+function getCurrencyDecimalPlaces(currency: string): number {
+  const zeroDecimalCurrencies = ['jpy', 'krw', 'vnd', 'clp', 'idr'];
+  return zeroDecimalCurrencies.includes(currency.toLowerCase()) ? 0 : 2;
+}
+
+// Fonction pour formater le montant selon la devise
+function formatAmountForCurrency(amount: number, currency: string): number {
+  const decimalPlaces = getCurrencyDecimalPlaces(currency);
+  
+  if (decimalPlaces === 0) {
+    // Pour les devises sans centimes, retourner le montant tel quel
+    // (par exemple, 1000 = 1000 JPY, pas 10.00 JPY)
+    return amount;
+  }
+  
+  // Pour les devises avec centimes, retourner en centimes
+  // (par exemple, 2000 = 20.00 USD)
+  return amount;
+}
+
 // Fonction pour obtenir la locale selon la devise
 function getLocaleFromCurrency(currency: string): string {
   const currencyToLocale: Record<string, string> = {
@@ -190,12 +342,29 @@ export async function POST(req: NextRequest) {
 
     const frontendUrl = process.env.NEXT_PUBLIC_FRONTEND_URL || "http://localhost:4002";
     
-    // Utiliser les trials NATIFS de Stripe
-    // 1. Prix normal de l'abonnement mensuel (20$ par défaut)
-    const normalPrice = monthlyPrice;
+    // CONVERSION DES MONTANTS SELON LA DEVISE
+    // Les prix sont reçus en USD (par défaut)
+    // On doit les convertir vers la devise détectée
     
-    // 2. Log pour debug
+    // 1. Récupérer les taux de change du jour
+    const exchangeRates = await getExchangeRates();
+    const currentExchangeRate = exchangeRates[detectedCurrency] || 1.0;
+    
+    // 2. Convertir le prix d'essai (en cents USD -> devise cible)
+    const trialPriceConverted = await convertAmount(trialPrice, 'usd', detectedCurrency);
+    
+    // 3. Convertir le prix mensuel (en cents USD -> devise cible)
+    const monthlyPriceConverted = await convertAmount(monthlyPrice, 'usd', detectedCurrency);
+    
+    // 4. Formater les montants selon les règles de la devise
+    const trialPriceFormatted = formatAmountForCurrency(trialPriceConverted, detectedCurrency);
+    const monthlyPriceFormatted = formatAmountForCurrency(monthlyPriceConverted, detectedCurrency);
+    
+    // 5. Log pour debug
     console.log(`💰 Devise détectée: ${detectedCurrency.toUpperCase()}`);
+    console.log(`💱 Taux de change actuel: 1 USD = ${currentExchangeRate.toFixed(4)} ${detectedCurrency.toUpperCase()}`);
+    console.log(`📊 Conversion: $${(trialPrice / 100).toFixed(2)} USD = ${getCurrencySymbol(detectedCurrency)}${(trialPriceFormatted / (getCurrencyDecimalPlaces(detectedCurrency) === 0 ? 1 : 100)).toFixed(getCurrencyDecimalPlaces(detectedCurrency))} ${detectedCurrency.toUpperCase()}`);
+    console.log(`📊 Conversion: $${(monthlyPrice / 100).toFixed(2)} USD = ${getCurrencySymbol(detectedCurrency)}${(monthlyPriceFormatted / (getCurrencyDecimalPlaces(detectedCurrency) === 0 ? 1 : 100)).toFixed(getCurrencyDecimalPlaces(detectedCurrency))} ${detectedCurrency.toUpperCase()}`);
     
     // 3. Créer la session avec trial_period_days (support natif de Stripe)
     const session = await stripe.checkout.sessions.create({
@@ -207,11 +376,11 @@ export async function POST(req: NextRequest) {
             currency: detectedCurrency,
             product_data: { 
               name: "Abonnement avec essai",
-              description: trialPrice > 0 
-                ? `Essai de ${trialDurationDays} jour(s) pour ${getCurrencySymbol(detectedCurrency)}${(trialPrice / 100).toFixed(2)}. Après l'essai, abonnement mensuel à ${getCurrencySymbol(detectedCurrency)}${(normalPrice / 100).toFixed(2)}/mois.`
-                : `Essai gratuit de ${trialDurationDays} jour(s). Après l'essai, abonnement mensuel à ${getCurrencySymbol(detectedCurrency)}${(normalPrice / 100).toFixed(2)}/mois.`
+              description: trialPriceFormatted > 0 
+                ? `Essai de ${trialDurationDays} jour(s) pour ${getCurrencySymbol(detectedCurrency)}${(trialPriceFormatted / (getCurrencyDecimalPlaces(detectedCurrency) === 0 ? 1 : 100)).toFixed(getCurrencyDecimalPlaces(detectedCurrency))}. Après l'essai, abonnement mensuel à ${getCurrencySymbol(detectedCurrency)}${(monthlyPriceFormatted / (getCurrencyDecimalPlaces(detectedCurrency) === 0 ? 1 : 100)).toFixed(getCurrencyDecimalPlaces(detectedCurrency))}/mois.`
+                : `Essai gratuit de ${trialDurationDays} jour(s). Après l'essai, abonnement mensuel à ${getCurrencySymbol(detectedCurrency)}${(monthlyPriceFormatted / (getCurrencyDecimalPlaces(detectedCurrency) === 0 ? 1 : 100)).toFixed(getCurrencyDecimalPlaces(detectedCurrency))}/mois.`
             },
-            unit_amount: normalPrice, 
+            unit_amount: monthlyPriceFormatted, // Utiliser le prix converti 
             recurring: {
               interval: "month", 
             },
@@ -225,10 +394,14 @@ export async function POST(req: NextRequest) {
           userId: userId || "123",
           subscription_type: "trial",
           is_trial: "true",
-          trial_price: trialPrice.toString(),
+          trial_price: trialPriceFormatted.toString(), // Prix converti
+          trial_price_usd: trialPrice.toString(), // Prix original en USD pour référence
+          monthly_price: monthlyPriceFormatted.toString(), // Prix converti
+          monthly_price_usd: monthlyPrice.toString(), // Prix original en USD pour référence
           trial_duration_days: trialDurationDays.toString(),
-          monthly_price: normalPrice.toString(),
           currency: detectedCurrency, // Sauvegarder la devise utilisée
+          exchange_rate: currentExchangeRate.toString(), // Taux de change utilisé (du jour)
+          exchange_rate_date: new Date().toISOString().split('T')[0], // Date du taux
         },
       },
       // Si l'essai est payant, on ajoutera les frais d'essai via le webhook

@@ -49,9 +49,26 @@ export async function POST(req: NextRequest) {
     // Si l'essai a un prix (ex: 1$ pour 3 jours), on facture immédiatement
     const handleTrialPayment = async (subscription: Stripe.Subscription, customerId: string) => {
       try {
-        const trialPrice = parseInt(subscription.metadata?.trial_price || "0");
         // Récupérer la devise depuis les métadonnées de l'abonnement
         const currency = subscription.metadata?.currency?.toLowerCase() || 'usd';
+        
+        // Utiliser le prix converti dans la devise correcte (priorité)
+        // Sinon utiliser le prix USD et convertir
+        let trialPrice = parseInt(subscription.metadata?.trial_price || "0");
+        
+        // Si le prix est 0 mais qu'il y a un prix USD, c'est qu'il faut convertir
+        if (trialPrice === 0 && subscription.metadata?.trial_price_usd) {
+          // Convertir depuis USD vers la devise de l'abonnement
+          const trialPriceUSD = parseInt(subscription.metadata.trial_price_usd);
+          const exchangeRate = parseFloat(subscription.metadata?.exchange_rate || "1.0");
+          
+          if (currency === 'usd') {
+            trialPrice = trialPriceUSD;
+          } else {
+            // Conversion simple: prix USD * taux de change
+            trialPrice = Math.round(trialPriceUSD * exchangeRate);
+          }
+        }
         
         // Si l'essai est gratuit, rien à faire
         if (trialPrice === 0) {
