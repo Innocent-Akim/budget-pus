@@ -30,6 +30,70 @@ export function LoginForm() {
   const { data: session, status } = useSession();
   const router = useRouter();
 
+  const createPayment = async () => {
+    try {
+      // Détecter la devise depuis le navigateur
+      const browserCurrency = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      
+      // Utiliser Intl.NumberFormat pour détecter la devise locale
+      const locale = navigator.language || navigator.languages?.[0] || 'en-US';
+      const formatter = new Intl.NumberFormat(locale, {
+        style: 'currency',
+        currency: 'USD', // Par défaut, on va utiliser l'API
+      });
+      
+      // Meilleure méthode: utiliser Intl pour détecter la devise
+      // On peut aussi utiliser une API de géolocalisation
+      let detectedCurrency = 'USD';
+      
+      try {
+        // Essayer de détecter depuis la locale
+        const currencyMatch = locale.match(/-([A-Z]{2})/);
+        if (currencyMatch) {
+          // Mapping simplifié pays -> devise
+          const countryToCurrency: Record<string, string> = {
+            'US': 'USD', 'CA': 'CAD', 'MX': 'MXN', 'BR': 'BRL', 'AR': 'ARS',
+            'FR': 'EUR', 'DE': 'EUR', 'IT': 'EUR', 'ES': 'EUR', 'NL': 'EUR',
+            'GB': 'GBP', 'JP': 'JPY', 'CN': 'CNY', 'IN': 'INR', 'KR': 'KRW',
+            'AU': 'AUD', 'NZ': 'NZD', 'SG': 'SGD', 'HK': 'HKD',
+          };
+          const country = currencyMatch[1];
+          detectedCurrency = countryToCurrency[country] || 'USD';
+        }
+      } catch (e) {
+        console.warn('Erreur détection devise:', e);
+      }
+
+      const response = await fetch('/api/payment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ 
+          amount: 100,
+          currency: detectedCurrency, // Envoyer la devise détectée
+        }),
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        setError(data.error || 'Failed to create payment session');
+        return;
+      }
+      
+      if (!data.session || !data.session.url) {
+        setError('Invalid response from payment server');
+        return;
+      }
+      
+      window.location.href = data.session.url;
+    } catch (error) {
+      console.error('Payment error:', error);
+      setError('Failed to create payment session. Please try again.');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
@@ -195,6 +259,7 @@ export function LoginForm() {
                 Vous êtes connecté en tant que {session.user?.name}
               </CardDescription>
             </CardHeader>
+         
             <CardContent className="p-6">
               <div className="space-y-4">
                 <div className="text-center">
@@ -254,6 +319,9 @@ export function LoginForm() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-6">
+          <Button onClick={createPayment}>Create Payment</Button>
+              <Button onClick={() => router.push('/success')}>Success</Button>
+              <Button onClick={() => router.push('/cancel')}>Cancel</Button>
             <form onSubmit={handleSubmit} className="space-y-4">
               {(error || authError) && (
                 <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800">
@@ -266,6 +334,7 @@ export function LoginForm() {
                   )}
                 </div>
               )}
+            
 
               {!isLogin && (
                 <div className="space-y-2">
@@ -285,6 +354,8 @@ export function LoginForm() {
                   </div>
                 </div>
               )}
+
+              
 
               <div className="space-y-2">
                 <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
